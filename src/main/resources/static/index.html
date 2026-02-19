@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>IntelliaTech Chat</title>
+
+    <!-- SockJS + STOMP -->
+    <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+
+    <style>
+        *{
+            margin:0;
+            padding:0;
+            box-sizing:border-box;
+            font-family:system-ui,Segoe UI,Roboto;
+        }
+
+        body{
+            height:100vh;
+            display:flex;
+            justify-content:center;
+            align-items:center;
+            padding:20px;
+            color:#eaf0ff;
+            background:
+                    radial-gradient(1200px 600px at 20% 20%, #6a5cff 0%, transparent 55%),
+                    radial-gradient(900px 500px at 80% 30%, #00d4a6 0%, transparent 55%),
+                    linear-gradient(135deg, #0b1020, #0b1b2a);
+        }
+
+        .app{
+            width:min(1000px,100%);
+            display:grid;
+            grid-template-columns:350px 1fr;
+            gap:18px;
+        }
+
+        .card{
+            background:rgba(255,255,255,.06);
+            border:1px solid rgba(255,255,255,.12);
+            border-radius:18px;
+            backdrop-filter:blur(10px);
+            overflow:hidden;
+            box-shadow:0 18px 45px rgba(0,0,0,.35);
+        }
+
+        .left{padding:18px;}
+
+        h1{font-size:18px;margin-bottom:6px;}
+
+        input{
+            width:100%;
+            padding:12px;
+            border-radius:12px;
+            border:1px solid rgba(255,255,255,.14);
+            background:rgba(0,0,0,.25);
+            color:white;
+            margin-bottom:12px;
+            outline:none;
+        }
+
+        .row{
+            display:flex;
+            gap:10px;
+        }
+
+        button{
+            flex:1;
+            padding:12px;
+            border:none;
+            border-radius:12px;
+            font-weight:bold;
+            cursor:pointer;
+            transition:.2s;
+        }
+
+        button:hover{transform:translateY(-1px);}
+
+        .connect{
+            background:linear-gradient(135deg,#6a5cff,#8a7bff);
+            color:#0b1020;
+        }
+
+        .disconnect{
+            background:linear-gradient(135deg,#00d4a6,#2ee7c2);
+            color:#0b1020;
+        }
+
+        .status{
+            margin-top:12px;
+            padding:10px;
+            border-radius:12px;
+            border:1px dashed rgba(255,255,255,.2);
+            font-size:13px;
+        }
+
+        .right{
+            display:flex;
+            flex-direction:column;
+            height:550px;
+        }
+
+        .topbar{
+            padding:15px;
+            border-bottom:1px solid rgba(255,255,255,.1);
+            font-weight:bold;
+        }
+
+        .chat{
+            flex:1;
+            overflow:auto;
+            padding:15px;
+        }
+
+        .bubble{
+            max-width:75%;
+            margin:10px 0;
+            padding:10px 12px;
+            border-radius:14px;
+            background:rgba(255,255,255,.08);
+            border:1px solid rgba(255,255,255,.12);
+            font-size:13px;
+        }
+
+        .me{
+            margin-left:auto;
+            background:linear-gradient(135deg,rgba(106,92,255,.25),rgba(0,212,166,.25));
+        }
+
+        .meta{
+            font-size:11px;
+            opacity:.7;
+            margin-bottom:4px;
+        }
+
+        .composer{
+            padding:12px;
+            border-top:1px solid rgba(255,255,255,.1);
+            display:flex;
+            gap:10px;
+        }
+
+        .send{
+            width:110px;
+            background:linear-gradient(135deg,#00d4a6,#2ee7c2);
+            color:#0b1020;
+        }
+    </style>
+</head>
+
+<body>
+
+<div class="app">
+
+    <!-- LEFT -->
+    <div class="card left">
+        <h1>IntelliaTech Chat</h1>
+        <p style="font-size:12px;opacity:.7;margin-bottom:10px;">
+            Endpoint: /ws <br>
+            Send: /app/chat.send <br>
+            Subscribe: /topic/public
+        </p>
+
+        <input id="sender" placeholder="Your Name"/>
+
+        <div class="row">
+            <button class="connect" onclick="connect()">Connect</button>
+            <button class="disconnect" onclick="disconnect()">Disconnect</button>
+        </div>
+
+        <div class="status" id="status">Disconnected</div>
+    </div>
+
+    <!-- RIGHT -->
+    <div class="card right">
+        <div class="topbar">Live Chat</div>
+
+        <div class="chat" id="chat"></div>
+
+        <div class="composer">
+            <input id="content" placeholder="Type message..." disabled/>
+            <button class="send" onclick="sendMessage()" disabled id="sendBtn">Send</button>
+        </div>
+    </div>
+
+</div>
+<script>
+    let stompClient = null;
+    let subscription = null;
+    let isConnected = false;
+
+    function timeNow(){
+        return new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+    }
+
+    function addBubble(sender, content, isMe){
+        const div = document.createElement("div");
+        div.className = "bubble" + (isMe ? " me" : "");
+        div.innerHTML = `
+    <div class="meta">${sender} • ${timeNow()}</div>
+    <div>${escapeHtml(content)}</div>
+  `;
+        const chat = document.getElementById("chat");
+        chat.appendChild(div);
+        chat.scrollTop = chat.scrollHeight;
+    }
+
+    function escapeHtml(str){
+        return String(str).replace(/[&<>"']/g, (m) => ({
+            "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"
+        }[m]));
+    }
+
+    function setUI(connected){
+        document.getElementById("status").innerText = connected ? "Connected " : "Disconnected";
+        document.getElementById("content").disabled = !connected;
+        document.getElementById("sendBtn").disabled = !connected;
+    }
+
+    function connect(){
+        const name = document.getElementById("sender").value.trim();
+        if(!name){
+            alert("Enter your name first");
+            return;
+        }
+
+        //  Prevent multiple active connections
+        if (stompClient && isConnected) {
+            disconnect(true); // silent disconnect
+        }
+
+        const socket = new SockJS("/ws");
+        stompClient = Stomp.over(socket);
+        stompClient.debug = null;
+
+        stompClient.connect({}, function(){
+            isConnected = true;
+            setUI(true);
+            addBubble("System", "Connected ", false);
+
+            //  Ensure only ONE subscription
+            if (subscription) {
+                subscription.unsubscribe();
+                subscription = null;
+            }
+
+            subscription = stompClient.subscribe("/topic/public", function(message){
+                const body = JSON.parse(message.body);
+                const sender = body.sender || body.name || "User";
+                const content = body.content || body.message || "";
+
+                const myName = document.getElementById("sender").value.trim();
+                addBubble(sender, content, sender === myName);
+            });
+
+        }, function(error){
+            console.log("STOMP ERROR:", error);
+            isConnected = false;
+            setUI(false);
+            addBubble("System", "Connection Error ", false);
+        });
+    }
+
+    function disconnect(silent=false){
+        if(subscription){
+            subscription.unsubscribe();
+            subscription = null;
+        }
+
+        if(stompClient){
+            try{
+                stompClient.disconnect(() => {});
+            }catch(e){}
+            stompClient = null;
+        }
+
+        isConnected = false;
+        setUI(false);
+        if(!silent) addBubble("System", "Disconnected", false);
+    }
+
+    function sendMessage(){
+        if(!stompClient || !isConnected) return;
+
+        const sender = document.getElementById("sender").value.trim();
+        const content = document.getElementById("content").value.trim();
+        if(!content) return;
+
+        //  Only send to server. Do NOT addBubble here.
+        // Server broadcast will add it ONCE to everyone (including you).
+        stompClient.send("/app/chat.send", {}, JSON.stringify({ sender, content }));
+
+        document.getElementById("content").value = "";
+    }
+
+    document.getElementById("content").addEventListener("keydown", function(e){
+        if(e.key === "Enter") sendMessage();
+    });
+
+    setUI(false);
+</script>
+
+
+</body>
+</html>
